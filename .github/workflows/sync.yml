@@ -1,0 +1,50 @@
+name: Sync vouchers and deploy
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and sanitize vouchers
+        env:
+          VOUCHER_SOURCE_URL: ${{ secrets.VOUCHER_SOURCE_URL }}
+        run: |
+          mkdir -p site
+          cp index.html site/
+          python - <<'PY'
+          import os,json,urllib.request,datetime,sys
+          try:
+              url=os.environ['VOUCHER_SOURCE_URL']
+              if not url.startswith('https://'): raise ValueError()
+              with urllib.request.urlopen(url,timeout=30) as r:
+                  payload=json.load(r)
+              if payload.get('success') is not True or not isinstance(payload.get('data'),list): raise ValueError()
+              rows=[]
+              for v in payload['data']:
+                  if not isinstance(v,dict) or not isinstance(v.get('code'),str): continue
+                  row={k:v.get(k) for k in ('code','isTurnedOn','status','applyAt','applyFor','note','publishTime','copyCount')}
+                  rows.append(row)
+              with open('site/data.json','w',encoding='utf-8') as f:
+                  json.dump(dict(success=True,updatedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),data=rows),f,ensure_ascii=False)
+          except Exception:
+              sys.exit('Voucher sync failed. Check the source secret and JSON response.')
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deployment
